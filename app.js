@@ -1,4 +1,4 @@
-window.__SITE_VERSION__ = "f438c61 · 26/11 21:56";
+window.__SITE_VERSION__ = "56fbac6 · 30/11 23:59";
 /* ============ FORMATAÇÃO ============ */
 const FORMAT = {
   font: "Arial", size: "11pt",
@@ -336,45 +336,55 @@ function inferModForAI(ex){
   if (/\b(?:rx|radiograf\w*|raio-?x)\b/.test(probe) || /^rx-/.test(fold(ex?.id || ""))) return "RX";
   return "TC";
 }
-function pickBankForAI(ex, text, maxItens = 10, maxChars = 3500){
+function pickBankForAI(ex, text, maxItens = 12, maxChars = 4800){
   const cleanText = String(text || "").replace(/\[(?:identidade|identificador|data|assinatura|removido)\]/g, " ");
-  const ts = terms(cleanText), strict = new Set(terms(cleanText, true)), tFold = fold(cleanText);
-  if (!ts.length || !Array.isArray(BANK) || !BANK.length) return "";
+  if (!Array.isArray(BANK) || !BANK.length) return "";
+  const segs = cleanText.split(/[\n.!?;]+/).map(s => s.trim()).filter(s => terms(s).length);
+  const querySegs = segs.length ? segs : [cleanText];
   const mod = inferModForAI(ex), gs = (ex?.groups || []).map(g => fold(g));
   const examProbe = fold(`${ex?.id || ""} ${ex?.name || ""}`);
-  const scored = [];
-  for (let i = 0; i < BANK.length; i++){
-    const e = BANK[i];
-    const corpo = String(e[3] || "").trim();
-    if (corpo.length < 15) continue;
-    const key = BIDX[i].key, body = BIDX[i].body;
-    const eMod = e[5] ? String(e[5]).toUpperCase() : "";
-    let sc = 0, strictHits = 0, titleHit = false;
-    const subs = fold(`${e[2] || ""};${e[1] || ""}`).split(/[+/|;,()>-]/).map(s => s.trim()).filter(s => s.length >= 5);
-    for (const s of subs){ if (tFold.includes(s)){ sc += 16; titleHit = true; break; } }
-    for (const t of ts){
-      const k = key.includes(t), b = body.includes(t);
-      if (k) sc += 6;
-      if (b) sc += Math.min(3, body.split(t).length - 1) * 2;
-      if ((k || b) && strict.has(t)) strictHits++;
+  const scoreSeg = seg => {
+    const ts = terms(seg), strict = new Set(terms(seg, true)), tFold = fold(seg);
+    if (!ts.length) return [];
+    const scored = [];
+    for (let i = 0; i < BANK.length; i++){
+      const e = BANK[i], corpo = String(e[3] || "").trim();
+      if (corpo.length < 15) continue;
+      const key = BIDX[i].key, body = BIDX[i].body, eMod = e[5] ? String(e[5]).toUpperCase() : "";
+      let sc = 0, strictHits = 0, titleHit = false;
+      const subs = fold(`${e[2] || ""};${e[1] || ""}`).split(/[+/|;,()>-]/).map(s => s.trim()).filter(s => s.length >= 5);
+      for (const s of subs){ if (tFold.includes(s)){ sc += 16; titleHit = true; break; } }
+      for (const t of ts){
+        const k = key.includes(t), b = body.includes(t);
+        if (k) sc += 6;
+        if (b) sc += Math.min(3, body.split(t).length - 1) * 2;
+        if ((k || b) && strict.has(t)) strictHits++;
+      }
+      if (!titleHit && strictHits < 1) continue;
+      if (sc < 5) continue;
+      if (eMod) sc *= (eMod === mod ? 1.65 : 0.2);
+      const gFold = fold(e[0] || "");
+      if (gs.length && gs.includes(gFold)) sc *= 1.45;
+      else if ((/\babdom/.test(examProbe) && /\babdom/.test(gFold)) || (/\btireo/.test(examProbe) && /\btireo/.test(gFold)) || (/\bcarot/.test(examProbe) && /\bcarot/.test(gFold)) || (/\bmama/.test(examProbe) && /\bmama/.test(gFold))) sc *= 1.35;
+      scored.push([sc, i]);
     }
-    if (!titleHit && strictHits < 1) continue;
-    if (sc < 5) continue;
-    if (eMod) sc *= (eMod === mod ? 1.65 : 0.2);
-    const gFold = fold(e[0] || "");
-    if (gs.length && gs.includes(gFold)) sc *= 1.45;
-    else if ((/\babdom/.test(examProbe) && /\babdom/.test(gFold)) || (/\btireo/.test(examProbe) && /\btireo/.test(gFold)) || (/\bcarot/.test(examProbe) && /\bcarot/.test(gFold)) || (/\bmama/.test(examProbe) && /\bmama/.test(gFold))) sc *= 1.35;
-    scored.push([sc, i]);
-  }
-  scored.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+    scored.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+    return scored.map(x => x[1]);
+  };
+  const rankedLists = querySegs.map(scoreSeg).filter(l => l.length);
+  if (!rankedLists.length) return "";
   const out = [], seen = new Set(); let used = 0;
-  for (const [, i] of scored){
-    if (out.length >= maxItens) break;
-    const e = BANK[i], body = String(e[3] || "").trim(), nk = fold(body).replace(/\s+/g, " ");
-    if (seen.has(nk)) continue; seen.add(nk);
-    const bloco = `- [${e[0]} › ${e[1]}${e[2] ? " › " + e[2] : ""}]\n  ${body.slice(0, 650).replace(/\r\n?/g, "\n  ")}`;
-    if (used + bloco.length + 2 > maxChars && out.length) continue;
-    out.push(bloco); used += bloco.length + 2;
+  const maxLen = Math.max(...rankedLists.map(l => l.length));
+  for (let r = 0; r < maxLen && out.length < maxItens; r++){
+    for (const list of rankedLists){
+      if (out.length >= maxItens) break;
+      if (r >= list.length) continue;
+      const e = BANK[list[r]], body = String(e[3] || "").trim(), nk = fold(body).replace(/\s+/g, " ");
+      if (seen.has(nk)) continue; seen.add(nk);
+      const bloco = `- [${e[0]} › ${e[1]}${e[2] ? " › " + e[2] : ""}]\n  ${body.slice(0, 650).replace(/\r\n?/g, "\n  ")}`;
+      if (used + bloco.length + 2 > maxChars && out.length) continue;
+      out.push(bloco); used += bloco.length + 2;
+    }
   }
   return out.join("\n\n");
 }
@@ -1237,10 +1247,19 @@ const OP_RE = /^\s*(?:[*•]\s+)?([+-]?)\s*L(\d+)\b\s*[:.)\]–—-]?\s?(.*)$/;
 /* aplica a resposta em diff; devolve o texto novo, ou null se a resposta não tiver nenhuma operação */
 function applyDiff(reply){
   const rep = {}, ins = {}, del = new Set(), ok = new Set(genLines.map(g => g.n).filter(Boolean)); let ops = 0;
+  const origByN = new Map(genLines.filter(g => g.n).map(g => [g.n, g.raw]));
+  const hoje = typeof todayBR === "function" ? todayBR() : "";
+  const PRIV_RE = /\[(?:identificador|removido)\]/i;
   for (const ln of deMarkdown(reply).replace(/\r/g, "").split("\n")){
     const m = ln.match(OP_RE); if (!m) continue;
-    const sg = m[1], n = +m[2], t = m[3].trim();
+    const sg = m[1], n = +m[2]; let t = m[3].trim();
     if (!ok.has(n) || /^≡/.test(t)) continue;
+    const orig = origByN.get(n) || "";
+    if (PRIV_RE.test(t) && !PRIV_RE.test(orig)) continue;
+    if (/\[data\]/i.test(t) && !/\[data\]/i.test(orig)){
+      if (hoje && orig.includes(hoje)) t = t.replace(/\[data\]/gi, hoje);
+      else continue;
+    }
     ops++;
     if (sg === "+"){ if (t) (ins[n] = ins[n] || []).push(t); }
     else if (!t) del.add(n);
@@ -1280,8 +1299,8 @@ ${ex}
 ` : ""}${frases.length ? `FRASES DO BANCO DO MÉDICO (forma de descrever, não são achados deste paciente):
 ${frases.map(s => "- " + s).join("\n")}
 ` : ""}${volBlock()}REGRAS:
-1. Preserve conteúdo e sentido. Nunca invente achados, medidas ou lateralidade; mantenha medidas e unidades (vírgula decimal).
-2. Corrija erros do ditado e passe a linguagem falada para linguagem de laudo; se uma frase do banco servir, aproxime a redação dela (adaptando medidas, lateralidade, grau).
+1. EDIÇÃO MÍNIMA (CIRÚRGICA): preserve conteúdo e sentido. Não reescreva frases que o médico já escreveu corretamente. Mantenha INTACTAS todas as linhas normais, títulos, cabeçalhos ("PARECER PROVISÓRIO RADIOLOGIA", "TC ... {data}") e quebras de linha que não precisem de ajuste. Nunca junte linha de cabeçalho/data com texto de achado. Nunca invente achados, medidas ou lateralidade; mantenha medidas e unidades (vírgula decimal).
+2. Corrija erros do ditado e passe a linguagem falada para linguagem de laudo; quando houver frase correspondente no banco ou nos laudos anteriores do médico, COPIE LITERALMENTE a redação e os termos dele (adaptando apenas medidas, lateralidade, segmento e grau), sem parafrasear nem inventar sinônimos genéricos.
 3. Cada achado ditado vai para a posição anatômica certa, no lugar da frase normal que ele contradiz (ou logo após a do mesmo órgão), e a linha ditada original é apagada. Uma frase por linha.
 4. ${parecer ? "Parecer: mantenha o cabeçalho (\"PARECER PROVISÓRIO RADIOLOGIA\" e a linha do exame). Achados alterados logo abaixo da linha do exame, em frases curtas; apague as negativas que eles contradizem." : "Conclusão: itens numerados (\"1. \", \"2. \"...) por relevância clínica, concisos e coerentes com os achados; se normal: \"1. " + NORMAL_CONCLUSION + "\". Aplique a classificação pertinente (Fleischner, Lung-RADS, LI-RADS, Bosniak 2019, Balthazar etc.) quando os dados permitirem. Achados adicionais: só o que o médico ditou como adicional/incidental; se não houver, apague o título."}
 5. Campos não preenchidos ([algo] ou {a|b|c}) saem do texto.${current.sexo ? " Frases opcionais por sexo (próstata / útero e anexos): mantenha só a pertinente; sem o sexo, apague as duas." : ""}
@@ -1547,6 +1566,7 @@ async function learnFromEdit(edited){
   const removed = before.filter(l => !aSet.has(l)).slice(0, 12), added = after.filter(l => !bSet.has(l)).slice(0, 12);
   lastGenerated = edited;
   if (!removed.length && !added.length) return;
+  if (typeof window !== "undefined" && window.tutuV2?._correcaoNuvemOk && Date.now() - window.tutuV2._correcaoNuvemOk < 5000) return;
   const prompt = `Um radiologista brasileiro editou um laudo de ${current.name} gerado automaticamente antes de copiá-lo. Descubra o que as edições revelam sobre o ESTILO dele, para aplicar em laudos futuros.
 
 LINHAS ORIGINAIS QUE ELE REMOVEU OU ALTEROU:
@@ -9007,6 +9027,7 @@ window.tutuSite.appReady = true;
     "bordos rombos superfície nodular sombra acústica posterior reforço acústico",
     "dimensões volume calibre espessura aumento aumentado aumentada reduzido reduzida",
     "normal normais preservado preservada preservados alterações sinais aspecto compatível",
+    "bi rads birads ti li pi lungrads bosniak fleischner",
     "provável sugestivo discreto discreta leve moderado moderada acentuado acentuada grau",
     "bilateral direita esquerda direito esquerdo medial lateral anterior posterior",
     "colecistectomia colecistectomizado colecistectomizada histerectomia histerectomizada",
@@ -9069,7 +9090,8 @@ window.tutuSite.appReady = true;
     };
     t = t
       .replace(/<\/?(?:b|u|i)>|\{\{(?:centro|justificado|esquerda|direita|fonte:[^}\n]+)\}\}|\[<>\]/gi, segurar)
-      .replace(/\b(?:N[1-9]|TR[1-5]|2F|T[12]W?|(?:C[1-7]|T(?:[1-9]|1[0-2])|L[1-5]|S[1-5])(?:-(?:C[1-7]|T(?:[1-9]|1[0-2])|L[1-5]|S[1-5]))?|\d+(?:[.,]\d+)?(?:mm|cm|ml|mg|kg|hz|khz|mhz|uh|hu))\b/gi, segurar);
+      .replace(/^[ \t]*[+-]?L\d+(?=\s|:|$)/gm, segurar)
+      .replace(/\b(?:N[1-9]|TR[1-5]|2F|4[abc]|3[ab]|[234]D|T[12]W?|(?:mm|cm|m)[23]|(?:C[1-7]|T(?:[1-9]|1[0-2])|L[1-5]|S[1-5])(?:-(?:C[1-7]|T(?:[1-9]|1[0-2])|L[1-5]|S[1-5]))?|\d+(?:[.,]\d+)?(?:x|mm|cm|ml|mg|kg|hz|khz|mhz|uh|hu|(?:mm|cm|m)[23]))\b/gi, segurar);
     t = t.replace(/\b(?=[a-z\d-]*[a-z])(?=[a-z\d-]*\d)[a-z\d]+(?:-[a-z\d]+)*\b/gi, "[identificador]")
       .replace(/(?:\+?55[\s-]*)?\(?\b\d{2}\)?[\s-]*\d{4,5}[\s-]?\d{4}\b|\b\d{3}\.\d{3}\.\d{3}-\d{2}\b|\d{6,}/g, "[identificador]")
       .replace(/\b(?:acesso|prontu[aá]rio|cpf)\s*[:#=-]?\s*(?:\[identificador\]|[\d .-]+)/gi, "[identificador]");
@@ -9566,7 +9588,14 @@ window.tutuSite.appReady = true;
       const usarLeve = modoIA === "direct" && nPalavras <= 80;
       const exMaskLimpa = typeof maskBodyOf === "function" ? maskBodyOf(ex) : maskOf(ex);
       const padroesMascara = typeof maskPadroesOf === "function" ? maskPadroesOf(ex).join("\n") : "";
-      const frasesBanco = window.TutuBancoBusca?.pickBankForAI?.(ex, freshUtil, 10, 3500) || "";
+      const frasesBanco = window.TutuBancoBusca?.pickBankForAI?.(ex, freshUtil, 12, 4800) || "";
+      let exemplos = "";
+      try {
+        if (typeof examplesBlock === "function") {
+          const exBruto = examplesBlock(freshUtil);
+          if (exBruto) exemplos = U.anonimizar(exBruto.slice(0, 1500), { ...config(ex), mask: ex.mask, banco: BANK.map(r => r[3] || "") });
+        }
+      } catch (_) { exemplos = ""; }
       let avisoPonte = "";
       if (desktop) {
         const indicador = el("p", { id: "audioMontando", class: "audio-montando", role: "status" }, "IA montando o laudo…");
@@ -9585,7 +9614,8 @@ window.tutuSite.appReady = true;
             salvarFila: nuvemAtiva,
             nome: ex.name,
             frasesBanco,
-            padroesMascara
+            padroesMascara,
+            exemplos
           }, (_delta, acum) => {
             acumulado = acum;
             if (acum && indicador.textContent === "IA montando o laudo…") indicador.textContent = "IA montando o laudo… (escrevendo)";
@@ -9599,6 +9629,7 @@ window.tutuSite.appReady = true;
           if (typeof pushVersion === "function") pushVersion("Laudo da IA");
           updateCount(); renderAlerts();
           ui.registrarIA?.(laudoTagged(), fresh, { direct: true });
+          if (typeof lastGenerated !== "undefined") lastGenerated = laudoText();
           const avisoDuv = nDuv ? ` Confira ${nDuv} ponto(s) sublinhado(s) em amarelo (←/→, Enter, Del, ↓) e copie.` : " Revise e copie.";
           setStatus((res?.motor === "nuvem" ? `Laudo organizado pela IA (${res.modelo || "nuvem"}).` : "Laudo organizado pela IA (Direct).") + avisoDuv, "ok");
           const casoAtual = ui.activeId?.() || "";
@@ -9646,7 +9677,8 @@ window.tutuSite.appReady = true;
               salvarFila: nuvemAtiva,
               nome: ex.name,
               frasesBanco,
-              padroesMascara
+              padroesMascara,
+              exemplos
             },
             (_delta, acum) => {
               ultimoTexto = acum;
@@ -9670,6 +9702,7 @@ window.tutuSite.appReady = true;
           if (typeof pushVersion === "function") pushVersion("Laudo da IA");
           renderAlerts();
           ui.registrarIA?.(laudoTagged(), fresh, { direct: true });
+          if (typeof lastGenerated !== "undefined") lastGenerated = laudoText();
           const avisoDuv = nDuv ? ` Confira ${nDuv} ponto(s) sublinhado(s) em amarelo.` : " Revise e copie.";
           const baseSt = (res?.motor === "nuvem" ? `Laudo organizado pela IA (${res.modelo || "nuvem"}).` : "Laudo organizado pela IA (Direct).") + avisoDuv;
           setStatus(baseSt, "ok");
@@ -9838,6 +9871,7 @@ window.tutuSite.appReady = true;
         if (typeof pushVersion === "function") pushVersion("Laudo da IA");
         updateCount(); renderAlerts();
         ui.registrarIA?.(laudoTagged(), d.texto || "", { direct: true });
+        if (typeof lastGenerated !== "undefined") lastGenerated = laudoText();
         await mudarVinculos(vinculos => { vinculos[caso] = pedido; });
         await ui.flush();
         setStatus("Laudo organizado pela IA." + (nDuv ? ` Confira ${nDuv} ponto(s) sublinhado(s) em amarelo (←/→, Enter, Del, ↓) e copie.` : " Revise e copie."), "ok");
@@ -9904,7 +9938,7 @@ window.tutuSite.appReady = true;
     const quando = new Date().toISOString();
     if (T.nuvemStatus?.()?.configurada && typeof T.salvarCorrecaoNuvem === "function") {
       const r = await T.salvarCorrecaoNuvem({ exame, id, proposta: propLimpa, final: finLimpa, quando }).catch(() => null);
-      if (r?.ok) return true;
+      if (r?.ok) { ui._correcaoNuvemOk = Date.now(); return true; }
     }
     if (!G.token) return false;
     return G.putJson("ia/correcoes/" + exame + "/" + id + ".json", { exame, proposta: propLimpa, final: finLimpa, quando }, null, "IA: correção do Artur").then(() => true, () => false);
@@ -9920,7 +9954,10 @@ window.tutuSite.appReady = true;
     const ok = await antigoClipboard(...args);
     if (ok && reg && !reg.enviada && !mesmoTexto(reg.proposta, finalTexto)) {
       reg.enviada = true;   // uma vez por versão da IA
-      gravarCorrecao(reg.exame, reg.id, reg.proposta, finalTexto).then(g => { if (!g) reg.enviada = false; });
+      gravarCorrecao(reg.exame, reg.id, reg.proposta, finalTexto).then(g => {
+        if (!g) reg.enviada = false;
+        else if (typeof setStatus === "function") setStatus("Laudo copiado · correção aprendida para próximos laudos.", "ok");
+      });
     }
     if (ok && reg && reg.antes) {
       if (reg.direct) aprenderVoz(reg.antes, finalTexto, reg.exame).catch(() => {});
@@ -10126,12 +10163,83 @@ window.tutuSite.appReady = true;
   const MIC = { "pausar": "pausar", "pausa": "pausar", "retomar": "retomar", "continuar": "retomar", "reiniciar": "retomar",
     "apagar isso": "apagar_isso", "apaga isso": "apagar_isso", "desfazer": "apagar_isso", "cancelar frase": "cancelar",
     "apagar frase": "apagar_frase", "proximo campo": "proximo_campo", "gerar laudo": "gerar", "gerar o laudo": "gerar" };
-  function findExam(spoken, exams) {
-    const stop = ["de", "do", "da", "dos", "das", "e", "o", "a", "tc", "tomografia", "computadorizada", "exame", "com", "sem", "contraste"];
-    const words = spoken.split(" ").filter(w => w && !stop.includes(w));
-    const aliases = ex => [ex.id, ex.nome, ...(ex.voz || [])].filter(Boolean).map(norm);
-    return exams.find(e => aliases(e).includes(spoken)) ||
-      (words.length ? exams.find(e => aliases(e).some(a => words.every(w => a.split(" ").includes(w)))) : null);
+  const MASK_STOP = new Set(["tc", "de", "do", "da", "dos", "das", "o", "a", "e", "tomografia", "computadorizada", "exame", "com", "sem", "contraste"]);
+  const PAR_RE = /\bparece(?:r(?:es)?|m)?\b/;
+  const maskToks = s => norm(s).replace(/\babdomen\b/g, "abdome").replace(/\bdorsal\b/g, "toracica").replace(/\bangiotomografia\b|\bangio tc\b/g, "angio").split(" ").filter(w => w && !MASK_STOP.has(w));
+  function findMask(spoken, exams) {
+    const rawSp = maskToks(spoken); if (!rawSp.length) return null;
+    const wantPar = rawSp.some(w => PAR_RE.test(w));
+    const sp = rawSp.filter(w => !PAR_RE.test(w)); if (!sp.length) return null;
+    let best = null, bs = 0;
+    for (const e of exams || []) {
+      const cands = [...(e.voz || []), e.nome || "", e.parecer ? "parecer " + (e.nome || "") : ""].filter(Boolean);
+      for (const c of cands) {
+        const ct = maskToks(c).filter(w => !PAR_RE.test(w)); if (!ct.length) continue;
+        const hit = sp.filter(w => ct.includes(w) || ct.some(x => x.length >= 5 && w.length >= 5 && (x.startsWith(w.slice(0, 5)) || w.startsWith(x.slice(0, 5))))).length;
+        if (!hit) continue;
+        let sc = hit / sp.length * 60 + hit / ct.length * 40;
+        if (!!e.parecer !== wantPar) sc -= 50;
+        if (sc > bs) { bs = sc; best = e; }
+      }
+    }
+    return bs >= 55 ? best : null;
+  }
+  function coverMask(toks, exams, par) {
+    let best = null, bs = 0;
+    for (const e of exams || []) {
+      if (!!e.parecer !== par) continue;
+      for (const c of [...(e.voz || []), e.nome || ""]) {
+        const ct = maskToks(c).filter(w => !PAR_RE.test(w)); if (!ct.length) continue;
+        if (toks.every(w => ct.includes(w)) && ct.every(x => toks.includes(x)) && ct.length > bs) { best = e; bs = ct.length; }
+      }
+    }
+    return best;
+  }
+  function maskList(text, exams) {
+    const raw = String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/^[\s"]*(mascaras?|exames?|modelos?)\s+/, "");
+    const parts = raw.split(/\s*[,;]\s*|\s+(?:e|mais)\s+(?:(?:a|o|de)\s+)?(?:(?:mascaras?|exames?|modelos?)\s+)?(?:(?:de|do)\s+)?/).map(norm).filter(Boolean);
+    const par = PAR_RE.test(norm(raw));
+    const find1 = s => (exams || []).find(e => (e.voz || []).some(v => norm(v) === s) || norm(e.nome || "") === s || e.id === s) || findMask(s, exams);
+    const found = [];
+    const add = ex => { if (ex && !found.includes(ex)) found.push(ex); };
+    const segment = (toks, pp) => {
+      const segs = [];
+      for (let i = 0; i < toks.length;) {
+        let j = toks.length, ex = null;
+        for (; j > i; j--) if ((ex = coverMask(toks.slice(i, j), exams, pp))) break;
+        if (ex) { segs.push(ex); i = j; } else return [];
+      }
+      return segs;
+    };
+    const prefixOf = ex => {
+      const nt = maskToks(ex?.nome || "").filter(w => !PAR_RE.test(w));
+      return nt.length >= 2 ? nt[0] : "";
+    };
+    let lastPrefix = "";
+    for (const p of parts) {
+      const toks = maskToks(p).filter(w => !PAR_RE.test(w));
+      if (!toks.length) continue;
+      let segs = segment(toks, par);
+      if (!segs.length && par) segs = segment(toks, false);
+      if (!segs.length && lastPrefix && toks.length <= 2) {
+        const pref = [lastPrefix, ...toks];
+        segs = segment(pref, par);
+        if (!segs.length && par) segs = segment(pref, false);
+      }
+      if (segs.length) {
+        segs.forEach(add);
+        lastPrefix = prefixOf(segs[segs.length - 1]) || lastPrefix;
+      } else {
+        const q = toks.join(" ");
+        const qPref = lastPrefix && toks.length <= 2 ? `${lastPrefix} ${q}` : "";
+        const ex = (par && (find1("parecer " + q) || (qPref && find1("parecer " + qPref)))) ||
+          find1(q) || (qPref && find1(qPref));
+        if (!ex) return [];
+        add(ex);
+        lastPrefix = prefixOf(ex) || lastPrefix;
+      }
+    }
+    return found;
   }
   function runLocal(acao) {
     if (ui.tempoReal?.noPainel() && ui.tempoReal.comando(acao)) return true;
@@ -10158,9 +10266,7 @@ window.tutuSite.appReady = true;
     if (/^(corrigir|corrige|corrija)( |$)/.test(n)) { setStatus("Correção falada é da extensão. Selecione a palavra e use o ícone de corrigir."); return true; }
     const m = n.match(/^(?:mascaras?|exames?|modelos?) (.+)$/);
     if (!m) return false;
-    // "máscara X e máscara Y" / "máscaras X, Y": a primeira abre, as outras entram juntas (add), como na extensão.
-    const parts = m[1].split(/ (?:e|mais) (?:(?:a|o) )?(?:(?:mascaras?|exames?|modelos?) )?(?:(?:de|do) )?/).filter(Boolean);
-    const found = []; for (const p of parts) { const ex = findExam(p, cfg.exams || []); if (ex && !found.includes(ex)) found.push(ex); }
+    const found = maskList(text, cfg.exams || []);
     if (!found.length) { setStatus("Máscara não encontrada. Confira o nome no painel."); return true; }
     clearInterim(); found.forEach((ex, i) => emit("laudos-voz", { acao: "exame", id: ex.id, add: i > 0 }));
     return true;
@@ -10432,7 +10538,7 @@ PEDIDO DO MÉDICO:
 ${pedido}
 """
 REGRAS:
-1. Aplique só o que foi pedido; nunca invente achados, medidas ou lateralidade. Mantenha <b>, <u>, <i>, {{centro}} e títulos.
+1. EDIÇÃO MÍNIMA E CIRÚRGICA: altere APENAS as linhas diretamente ligadas ao pedido do médico. Nunca reescreva, resuma ou reformate outras linhas, cabeçalhos ("TC ... {data}"), datas ou quebras de linha que o médico não pediu para mudar. Nunca junte linha de cabeçalho/data com texto de achado. Nunca invente achados, medidas ou lateralidade. Mantenha <b>, <u>, <i>, {{centro}} e títulos.
 2. Se mexer nos Achados, deixe a Conclusão coerente.
 3. Ponto incerto (dúvida, lateralidade ausente em estrutura par — exceto exames unilaterais cujo título já especifica o lado, pois neles a lateralidade fica só no título; artéria tibial não tem lateralidade —, sexo omitido/conflitante, concordância ou dado não ditado): {{?trecho::motivo curto}} (nunca [?]).
 4. Estenoses arteriais ao Doppler de membros: use a frase completa com aumento da velocidade de pico sistólico (~2x, 2 a 4x ou >4x) em relação ao segmento pré-estenótico conforme o grau.
@@ -10453,6 +10559,7 @@ Se o pedido ensinar uma preferência reutilizável para próximos laudos (redaç
     const origNonEmpty = String(draft || "").split("\n").filter(l => l.trim()).length;
     if (nonEmpty.length >= 3 && !lns.some(l => /≡/.test(l)) &&
         (/\b(?:achados|conclus[aã]o|impress[aã]o)\b/i.test(limpo) || nonEmpty.length >= Math.max(3, Math.floor(origNonEmpty * 0.5)))) {
+      if (/\[(?:identificador|removido)\]/i.test(limpo) && !/\[(?:identificador|removido)\]/i.test(String(draft || ""))) return null;
       return lns.join("\n");
     }
     return null;
@@ -11022,6 +11129,9 @@ Ln: texto novo | +Ln: inserir após n | -Ln (apagar)
     }
     const localExplicito = /^(?:ag:|claude:)/.test(String(modeloEscolhido || ""));
     const nuvemAtiva = !localExplicito && !!T?.nuvemStatus?.()?.configurada;
+    const hoje = typeof todayBR === "function" ? todayBR() : "";
+    const maskHoje = s => (hoje ? String(s).split(hoje).join("{data}") : String(s));
+    const restoreHoje = s => (hoje ? String(s).replace(/\{data\}/gi, hoje) : String(s));
     if (nuvemAtiva && pedidoSalvo?.rota !== "fila") {
       if (typeof sample !== "function") {
         if (reprocessando) throw Error("Ponte indisponível para reprocessar.");
@@ -11029,9 +11139,9 @@ Ln: texto novo | +Ln: inserir após n | -Ln (apagar)
         const promptAnon = montarAnonimo();
         let laudoDelta = null;
         if (delta) {
-          const orig = String(delta).split("\n");
+          const orig = maskHoje(delta).split("\n");
           const anons = orig.map(l => l.trim() ? anon(l) : "");
-          if (!anons.some((l, i) => l !== orig[i])) laudoDelta = delta;
+          if (!anons.some((l, i) => l !== orig[i])) laudoDelta = maskHoje(delta);
           else if (pedidoSalvo) pedidoSalvo.delta = false;
         }
         const frasesBanco = pedidoSalvo?.frasesBanco || "";
@@ -11126,6 +11236,7 @@ Ln: texto novo | +Ln: inserir após n | -Ln (apagar)
             ui.duvidas?.aposIA?.({ autoFocar: true });
             pushVersion("Ajustado no chat (" + motor + ")");
             ui.registrarIA?.(laudoTagged(), draft);
+            if (typeof lastGenerated !== "undefined") lastGenerated = laudoText();
             renderAlerts(); updateCount(); scheduleCaseSave();
             aplicado = true;
           }
@@ -11158,20 +11269,23 @@ Ln: texto novo | +Ln: inserir após n | -Ln (apagar)
     dizer("Enviando à IA…");
     const t0 = performance.now();
     try {
+      const hoje = typeof todayBR === "function" ? todayBR() : "";
+      const maskHoje = s => (hoje ? String(s).split(hoje).join("{data}") : String(s));
+      const restoreHoje = s => (hoje ? String(s).replace(/\{data\}/gi, hoje) : String(s));
       const anonimo = () => pedidoIA.anonimo ?? (pedidoIA.anonimo = C.montarPrompt({
         exame: pedidoIA.exame,
         regras: pedidoIA.regras,
-        numerado: C.numerar(draft, anon, numOpts).texto,
-        pedido: anon(pedido)
+        numerado: C.numerar(maskHoje(draft), anon, numOpts).texto,
+        pedido: anon(maskHoje(pedido))
       }));
       let r = await pedirIA(prompt, ctlConversa.signal, anonimo, pedidoIA.delta ? draft : null, pedidoIA, !!repetir);
-      let extraido = C.extrairRegra(r?.text || "");
+      let extraido = C.extrairRegra(restoreHoje(r?.text || ""));
       let patch = r?.modo === "delta" && baseDelta ? D.aplicar(draft, extraido.resto) : null;
       if (repetir && r?.modo === "delta" && !patch) throw Error("A resposta delta veio fora do formato; o laudo ficou como estava.");
       if (r?.modo === "delta" && !patch) {
         pedidoIA.delta = false;
         r = await pedirIA(prompt, ctlConversa.signal, anonimo, null, pedidoIA);
-        extraido = C.extrairRegra(r?.text || "");
+        extraido = C.extrairRegra(restoreHoje(r?.text || ""));
       }
       const motor = r?.motor === "gemini-web" ? "Gemini Chat" : r?.motor === "nuvem" ? (r?.modelo || modeloSel.value || "IA nuvem") : r?.motor === "antigravity" ? "Antigravity" : "Claude";
       const secs = ((performance.now() - t0) / 1000).toFixed(1).replace(".", ",");
@@ -11198,6 +11312,7 @@ Ln: texto novo | +Ln: inserir após n | -Ln (apagar)
         ui.duvidas?.aposIA?.({ autoFocar: true });
         pushVersion("Ajustado na conversa (" + motor + ")");
         ui.registrarIA?.(laudoTagged(), draft);   // última versão da IA: ao copiar vira ia/correcoes e regra automática de voz (114)
+        if (typeof lastGenerated !== "undefined") lastGenerated = laudoText();
         renderAlerts(); updateCount(); scheduleCaseSave();
       }
       texto.value = "";
@@ -15885,6 +16000,8 @@ FORMATO DA RESPOSTA: ${d.parecer ? "uma única linha, só a frase." : "duas part
       const response = await sample(
         "Use o texto abaixo como INSTRUÇÃO do médico sobre o laudo inteiro. " +
         "Encaixe isto nos Achados e na Conclusão no formato do laudo. " +
+        "Edição mínima: altere apenas as linhas diretamente afetadas pela instrução; mantenha intactas todas as demais frases, cabeçalhos, datas e quebras de linha. " +
+        "Quando houver frase correspondente no banco de laudos ou nos exemplos fornecidos, COPIE LITERALMENTE a redação e os termos dele (trocando apenas lado, medidas, segmento e grau), sem parafrasear nem inventar formulações próprias. " +
         "Preserve as demais informações, medidas e seções. Não invente achados.\nINSTRUÇÃO:\n" + text +
         (bloco ? "\n" + bloco : ""),
         { signal: job.controller.signal, cache: false, modelTier: "balanced", modo: "delta", laudo: draft, timeoutMs: 12000 });
@@ -15900,6 +16017,8 @@ FORMATO DA RESPOSTA: ${d.parecer ? "uma única linha, só a frase." : "duas part
         applying = false;
         sheetRange = null;
         ui.duvidas?.aposIA?.({ autoFocar: true });
+        ui.registrarIA?.(laudoTagged(), draft);
+        if (typeof lastGenerated !== "undefined") lastGenerated = laudoText();
         undoPatch = { id, before: html, after: sheet.innerHTML };
         renderAlerts(); updateCount(); scheduleCaseSave();
       }

@@ -169,7 +169,13 @@
     try{
       const nuvem = !options.apenasLocal ? lerNuvem() : null;
       if (nuvem){
-        let textoNuvem = texto, modoNuvem = options.modo, laudoNuvem = options.laudo;
+        const dNow = new Date();
+        const hoje = typeof todayBR === "function" ? todayBR() : (String(dNow.getDate()).padStart(2, "0") + "/" + String(dNow.getMonth() + 1).padStart(2, "0") + "/" + dNow.getFullYear());
+        const tinhaHoje = Boolean(hoje && texto.includes(hoje));
+        const tinhaTagData = /\[data\]/i.test(texto);
+        const maskHoje = s => (hoje ? String(s).split(hoje).join("{data}") : String(s));
+        let textoNuvem = maskHoje(texto), modoNuvem = options.modo, laudoNuvem = options.laudo;
+        if (typeof laudoNuvem === "string") laudoNuvem = maskHoje(laudoNuvem);
         if (!options.anonimizado){
           const anonFn = typeof window !== "undefined" ? window.tutuV2?.anonimizar : null;
           if (typeof anonFn !== "function"){
@@ -177,7 +183,7 @@
             err.code = "bloqueado";
             throw err;
           }
-          textoNuvem = anonFn(texto);
+          textoNuvem = anonFn(textoNuvem);
           if (modoNuvem === "delta" && typeof laudoNuvem === "string" && !options.laudoAnonimizado){
             const orig = laudoNuvem.split("\n"), anons = orig.map(l => l.trim() ? anonFn(l) : "");
             if (anons.some((l, i) => l !== orig[i])){ modoNuvem = undefined; laudoNuvem = undefined; }
@@ -187,6 +193,7 @@
         try{
           const modeloEfetivo = options.modelo || nuvem.modeloConversa;
           const thinkingEfetivo = options.thinking || (modeloEfetivo === "gemini-3.5-flash-lite" && nuvem.thinking !== "medium" ? "minimal" : nuvem.thinking);
+          const exameNuvem = String(options.exame || (typeof current !== "undefined" && current?.id) || "").trim();
           const resp = await fetch(nuvem.url + "/ia2", {
             method: "POST",
             headers: { "Content-Type": "application/json", "X-Tutu-Token": nuvem.token },
@@ -195,6 +202,7 @@
               modelTier: options.modelTier || "balanced",
               modelo: modeloEfetivo,
               thinking: thinkingEfetivo,
+              ...(exameNuvem && /^[a-z0-9-]{1,60}$/.test(exameNuvem) ? { exame: exameNuvem } : {}),
               ...(typeof options.frasesBanco === "string" && options.frasesBanco.trim()
                 ? { frasesBanco: options.frasesBanco.trim().slice(0, 3500) }
                 : {}),
@@ -223,11 +231,15 @@
             throw err;
           }
           const result = await resp.json();
-          const text = typeof result === "string" ? result : (result.text ?? result.texto);
+          let text = typeof result === "string" ? result : (result.text ?? result.texto);
           if (typeof text !== "string" || !text.trim()){
             const err = new Error("Resposta vazia da IA na nuvem.");
             err.code = "empty_completion";
             throw err;
+          }
+          if (tinhaHoje && hoje){
+            text = text.replace(/\{data\}/gi, hoje);
+            if (!tinhaTagData) text = text.replace(/\[data\]/gi, hoje);
           }
           options.onText?.({ text });
           const motor = result.motor || "nuvem";
@@ -704,7 +716,7 @@
       options.signal?.removeEventListener("abort", abort);
     }
   }
-  async function directStream({ exame, mascara, texto, leve, salvarFila, nome, frasesBanco, padroesMascara } = {}, onDelta, options = {}){
+  async function directStream({ exame, mascara, texto, leve, salvarFila, nome, frasesBanco, padroesMascara, exemplos } = {}, onDelta, options = {}){
     const nuvem = !options.apenasLocal ? lerNuvem() : null;
     if (nuvem){
       const nuvemMs = Number(options.nuvemTimeoutMs) > 0 ? Number(options.nuvemTimeoutMs) : 6000;
@@ -717,8 +729,9 @@
         thinking: options.thinking || nuvem.thinking,
         salvarFila: !!salvarFila,
         nome: nome || "",
-        ...(typeof frasesBanco === "string" && frasesBanco.trim() ? { frasesBanco: frasesBanco.trim().slice(0, 4500) } : {}),
-        ...(typeof padroesMascara === "string" && padroesMascara.trim() ? { padroesMascara: padroesMascara.trim().slice(0, 2000) } : {})
+        ...(typeof frasesBanco === "string" && frasesBanco.trim() ? { frasesBanco: frasesBanco.trim().slice(0, 4800) } : {}),
+        ...(typeof padroesMascara === "string" && padroesMascara.trim() ? { padroesMascara: padroesMascara.trim().slice(0, 2000) } : {}),
+        ...(typeof exemplos === "string" && exemplos.trim() ? { exemplos: exemplos.trim().slice(0, 2000) } : {})
       });
       try{
         return await tentarDirectEndpoint(
@@ -1106,7 +1119,7 @@
       ? { laudos: g.nt.frases.filter(e => /Técnica/i.test(e[1])).length, data: brData(g.nt.atualizado), iso: g.nt.atualizado || new Date().toISOString() }
       : { laudos: 0, data: "sem backup importado", iso: new Date().toISOString(), ...fileMeta, ...(b.bank_nt.length ? b.bank_nt_meta : {}) };
     window.BANK_GH = { tc: !!g.tc, nt: !!g.nt };
-    const script = document.createElement("script"); script.src = "app.js?v=f438c61"; script.charset = "utf-8";
+    const script = document.createElement("script"); script.src = "app.js?v=56fbac6"; script.charset = "utf-8";
     document.body.append(script);
   })().catch(e => { document.getElementById("status").textContent = e.message; });
 })();
