@@ -196,7 +196,7 @@
           const exameNuvem = String(options.exame || (typeof current !== "undefined" && current?.id) || "").trim();
           const resp = await fetch(nuvem.url + "/ia2", {
             method: "POST",
-            headers: { "Content-Type": "application/json", "X-Tutu-Token": nuvem.token },
+            headers: headersNuvem(nuvem, { "Content-Type": "application/json" }),
             body: JSON.stringify({
               texto: textoNuvem,
               modelTier: options.modelTier || "balanced",
@@ -334,14 +334,106 @@
       return "";
     }catch(_){ return ""; }
   }
+  const AUTH_KEY = "tutu_google_sessao_v1";
+  const AUTH_URL_KEY = "tutu_worker_url_v1";
+  const DEFAULT_WORKER_URL = "https://laudos-ia.artur123452010.workers.dev";
+  function lerWorkerUrl(){
+    try{
+      const a = validarNuvemUrl(localStorage.getItem(AUTH_URL_KEY) || "");
+      if (a) return a;
+      const b = validarNuvemUrl(localStorage.getItem(NUVEM_URL_KEY) || "");
+      if (b) return b;
+    }catch(_){}
+    return DEFAULT_WORKER_URL;
+  }
+  function salvarWorkerUrl(raw){
+    const u = validarNuvemUrl(raw || "");
+    if (!u) return "";
+    try{ localStorage.setItem(AUTH_URL_KEY, u); localStorage.setItem(NUVEM_URL_KEY, u); }catch(_){}
+    return u;
+  }
+  function lerSessaoGoogle(){
+    for (const st of [typeof sessionStorage !== "undefined" ? sessionStorage : null, typeof localStorage !== "undefined" ? localStorage : null]){
+      if (!st) continue;
+      try{
+        const raw = st.getItem(AUTH_KEY);
+        if (!raw) continue;
+        const j = JSON.parse(raw);
+        if (!j || typeof j.sessionToken !== "string" || !j.sessionToken || !j.url) continue;
+        const exp = Number(j.exp) || 0;
+        if (exp && exp <= Math.floor(Date.now() / 1000) + 30){
+          st.removeItem(AUTH_KEY);
+          continue;
+        }
+        const url = validarNuvemUrl(j.url);
+        if (!url) continue;
+        return { ...j, url };
+      }catch(_){}
+    }
+    return null;
+  }
+  function salvarSessaoGoogle(sess){
+    if (!sess || !sess.sessionToken) return false;
+    const url = validarNuvemUrl(sess.url || lerWorkerUrl());
+    if (!url) return false;
+    const obj = {
+      sessionToken: String(sess.sessionToken),
+      email: String(sess.email || ""),
+      exp: Number(sess.exp) || 0,
+      shared: Boolean(sess.shared),
+      url
+    };
+    try{ sessionStorage.removeItem(AUTH_KEY); }catch(_){}
+    try{ localStorage.removeItem(AUTH_KEY); }catch(_){}
+    try{
+      const alvo = obj.shared && typeof sessionStorage !== "undefined" ? sessionStorage : localStorage;
+      alvo.setItem(AUTH_KEY, JSON.stringify(obj));
+      localStorage.setItem(AUTH_URL_KEY, url);
+      if (!localStorage.getItem(NUVEM_URL_KEY)) localStorage.setItem(NUVEM_URL_KEY, url);
+    }catch(_){ return false; }
+    document.dispatchEvent(new CustomEvent("tutu-auth-mudou"));
+    document.dispatchEvent(new CustomEvent("tutu-nuvem-mudou"));
+    for (const f of chaveHooks) { try{ f("google"); }catch(_){} }
+    return true;
+  }
+  function sairGoogle(){
+    try{ sessionStorage.removeItem(AUTH_KEY); }catch(_){}
+    try{ localStorage.removeItem(AUTH_KEY); }catch(_){}
+    try{ window.google?.accounts?.id?.disableAutoSelect?.(); }catch(_){}
+    document.dispatchEvent(new CustomEvent("tutu-auth-mudou"));
+    document.dispatchEvent(new CustomEvent("tutu-nuvem-mudou"));
+  }
+  async function entrarComGoogleToken(workerUrl, credential, compartilhado = false){
+    const url = salvarWorkerUrl(workerUrl);
+    if (!url) throw new Error("Informe uma URL válida do Worker (*.workers.dev).");
+    const r = await fetch(url + "/auth/google", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential, compartilhado: Boolean(compartilhado) }),
+      cache: "no-store"
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j?.sessionToken) throw new Error(j?.erro || `Falha no login (${r.status}).`);
+    salvarSessaoGoogle({ ...j, url });
+    return j;
+  }
+  function headersNuvem(n, extra = {}){
+    if (n?.token) return { "X-Tutu-Token": n.token, ...extra };
+    if (n?.sessionToken) return { Authorization: "Bearer " + n.sessionToken, ...extra };
+    return { ...extra };
+  }
   function lerNuvem(){
     try{
       const url = validarNuvemUrl(localStorage.getItem(NUVEM_URL_KEY) || "");
       const token = (localStorage.getItem(NUVEM_TOKEN_KEY) || "").trim();
-      if (!url || !token) return null;
+      const sess = (!url || !token) ? lerSessaoGoogle() : null;
+      const effUrl = (url && token) ? url : (sess?.url || "");
+      if (!effUrl || (!token && !sess?.sessionToken)) return null;
       return {
-        url,
-        token,
+        url: effUrl,
+        token: (url && token) ? token : "",
+        sessionToken: (!url || !token) ? (sess?.sessionToken || "") : "",
+        viaGoogle: !!(sess && (!url || !token)),
         modeloAudio: normModeloNuvem(localStorage.getItem(NUVEM_MODELO_AUDIO_KEY) || ""),
         modeloConversa: normModeloNuvem(localStorage.getItem(NUVEM_MODELO_CONVERSA_KEY) || ""),
         thinking: normThinkingNuvem(localStorage.getItem(NUVEM_THINKING_KEY) || ""),
@@ -414,7 +506,7 @@
     try{
       const r = await fetch(n.url + "/health", {
         method: "GET",
-        headers: { "X-Tutu-Token": n.token },
+        headers: headersNuvem(n),
         cache: "no-store",
         signal: ctl.signal
       });
@@ -436,10 +528,7 @@
     try{
       const r = await fetch(n.url + path, {
         method,
-        headers: {
-          "X-Tutu-Token": n.token,
-          ...(body ? { "Content-Type": "application/json" } : {})
-        },
+        headers: headersNuvem(n, body ? { "Content-Type": "application/json" } : {}),
         body: body ? JSON.stringify(body) : undefined,
         cache: "no-store",
         signal: ctl.signal
@@ -476,7 +565,7 @@
     try{
       const r = await fetch(n.url + "/transcrever", {
         method: "POST",
-        headers: { "X-Tutu-Token": n.token, "Content-Type": "application/json" },
+        headers: headersNuvem(n, { "Content-Type": "application/json" }),
         body: JSON.stringify({
           audioBase64: audioBase64 || "",
           mimeType: mimeType || "",
@@ -736,7 +825,7 @@
       try{
         return await tentarDirectEndpoint(
           nuvem.url + "/direct",
-          { "Content-Type": "application/json", "X-Tutu-Token": nuvem.token },
+          headersNuvem(nuvem, { "Content-Type": "application/json" }),
           nuvemMs,
           bodyNuvem,
           onDelta,
@@ -941,12 +1030,33 @@
 
   // ---- cliente da API REST do GitHub (repo privado de dados) ----
   const GH_REPO = "arturaragao/laudos-tutu-dados", GH_API = "https://api.github.com";
-  const gh = { repo: GH_REPO, token: "" };
+  const gh = { repo: GH_REPO, token: "", conectado: () => Boolean(gh.token || lerSessaoGoogle()) };
   const ghErr = (msg, status, extra) => Object.assign(new Error(msg), { status, ...extra });
   const b64 = s => { const b = new TextEncoder().encode(s); let bin = ""; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(bin); };
   const unb64 = s => new TextDecoder().decode(Uint8Array.from(atob(String(s).replace(/\s/g, "")), c => c.charCodeAt(0)));
   async function ghFetch(path, { method = "GET", body, raw = false } = {}){
-    if (!gh.token) throw ghErr("Sem chave do GitHub.", 0, { semChave: true });
+    const sessao = !gh.token ? lerSessaoGoogle() : null;
+    if (!gh.token && !sessao) throw ghErr("Sem chave do GitHub.", 0, { semChave: true });
+    if (sessao){
+      let res;
+      try{
+        res = await fetch(sessao.url + "/gh/laudos" + path, {
+          method,
+          cache: "no-store",
+          headers: {
+            Authorization: "Bearer " + sessao.sessionToken,
+            Accept: raw ? "application/vnd.github.raw+json" : "application/vnd.github+json",
+            ...(body ? { "Content-Type": "application/json" } : {})
+          },
+          body: body ? JSON.stringify(body) : undefined
+        });
+      }catch(e){ throw ghErr("Sem rede.", 0, { offline: true }); }
+      if (res.status === 401){
+        sairGoogle();
+        throw ghErr("Sessão expirada. Entre com o Google novamente.", 401, { auth: true, sessaoExpirada: true });
+      }
+      return res;
+    }
     try{
       return await fetch(GH_API + "/repos/" + GH_REPO + path, { method, cache: "no-store",
         headers: { Authorization: "Bearer " + gh.token, Accept: raw ? "application/vnd.github.raw+json" : "application/vnd.github+json",
@@ -1085,6 +1195,8 @@
   }
   window.tutuSite = { ready, db, importBackup, exportBackup, mergeBank, saveBankNT, sync, gh, setToken, pedirChave,
     onChave: f => { chaveHooks.push(f); }, bancosRefresh, lerBancosGh, brData, directStream,
+    authStatus: () => ({ logado: !!lerSessaoGoogle(), sessao: lerSessaoGoogle(), workerUrl: lerWorkerUrl() }),
+    salvarSessaoGoogle, salvarWorkerUrl, sairGoogle, entrarComGoogleToken,
     nuvemStatus, salvarNuvem, salvarModeloConversa, salvarVozMotor, salvarVozModo, limparNuvem, testarNuvem, nuvemLinkPareamento,
     filaUsgListar, filaUsgSalvar, filaUsgApagar, nuvemUso, salvarNuvemUso,
     salvarRegraNuvem, salvarCorrecaoNuvem, transcreverAudioNuvem,
@@ -1098,9 +1210,9 @@
   });
   (async () => {
     gh.token = (await kvGet("_cfg/token").catch(() => "")) || "";
-    if (!gh.token){ pedirChave(); const iv = setInterval(pedirChave, 400); setTimeout(() => clearInterval(iv), 4000); }
+    if (!gh.conectado()){ pedirChave(); const iv = setInterval(pedirChave, 400); setTimeout(() => clearInterval(iv), 4000); }
     let g = await lerBancosGh();
-    if (gh.token && !g.tc && !g.nt){   // primeira vez neste PC: espera os bancos (até 20 s) para o app já nascer completo
+    if (gh.conectado() && !g.tc && !g.nt){   // primeira vez neste PC: espera os bancos (até 20 s) para o app já nascer completo
       try{ await Promise.race([bancosRefresh(), new Promise((_, no) => setTimeout(no, 20000))]); g = await lerBancosGh(); }catch(e){}
     }
     const backup = await exportBackup();
@@ -1119,7 +1231,7 @@
       ? { laudos: g.nt.frases.filter(e => /Técnica/i.test(e[1])).length, data: brData(g.nt.atualizado), iso: g.nt.atualizado || new Date().toISOString() }
       : { laudos: 0, data: "sem backup importado", iso: new Date().toISOString(), ...fileMeta, ...(b.bank_nt.length ? b.bank_nt_meta : {}) };
     window.BANK_GH = { tc: !!g.tc, nt: !!g.nt };
-    const script = document.createElement("script"); script.src = "app.js?v=56fbac6"; script.charset = "utf-8";
+    const script = document.createElement("script"); script.src = "app.js?v=1da74d6"; script.charset = "utf-8";
     document.body.append(script);
   })().catch(e => { document.getElementById("status").textContent = e.message; });
 })();

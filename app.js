@@ -1,4 +1,4 @@
-window.__SITE_VERSION__ = "56fbac6 · 30/11 23:59";
+window.__SITE_VERSION__ = "1da74d6 · 04/12 17:18";
 /* ============ FORMATAÇÃO ============ */
 const FORMAT = {
   font: "Arial", size: "11pt",
@@ -597,7 +597,8 @@ function serEditable(root){
         continue;
       }
       if (BLOCK.test(c.nodeName)){
-        flush(false); const a = alignOf(c) || al, before = lines.length;
+        if (!/^(\d+\. |• )$/.test(cur)) flush(false);   /* <li><div>texto</div></li>: o marcador "1. " fica na mesma linha do texto */
+        const a = alignOf(c) || al, before = lines.length;
         walk(c, a);
         if (cur !== "") flush(false); else if (lines.length === before){ curAl = a; flush(true); }
         continue;
@@ -1436,6 +1437,12 @@ function clipboardHtml(){
   tmp.querySelectorAll("[style*='color']").forEach(n => n.style.removeProperty("color"));
   tmp.querySelectorAll("font").forEach(f => f.replaceWith(...f.childNodes));
   tmp.querySelectorAll("[style]").forEach(n => { n.style.removeProperty("font-family"); n.style.removeProperty("font-size"); if (!n.getAttribute("style").trim()) n.removeAttribute("style"); });
+  /* listas viram parágrafos "1. texto" / "• texto" (o PACS perde ou duplica a numeração de <ol>); igual ao texto simples */
+  tmp.querySelectorAll("ol,ul").forEach(l => { let n = 0;
+    l.replaceWith(...[...l.children].filter(li => li.nodeName === "LI").map(li => {
+      const p = document.createElement("p"), a = li.style.textAlign || l.style.textAlign; if (a) p.style.textAlign = a;
+      li.querySelectorAll("div,p").forEach(x => x.replaceWith(...x.childNodes));
+      p.append((l.nodeName === "OL" ? ++n + ". " : "• "), ...li.childNodes); return p; })); });
   tmp.querySelectorAll("span:not([style]):not([class])").forEach(x => x.replaceWith(...x.childNodes));
   /* PACS (editor tipo TX Text Control) ignora "margin:0" abreviado e põe espaço antes/depois do parágrafo:
      margens por extenso em pt; linha vazia com <br> virava duas linhas, então vai com &nbsp;. */
@@ -1446,7 +1453,6 @@ function clipboardHtml(){
     n.removeAttribute("data-fonte");
     if (n.tagName !== "LI" && !n.querySelector("p,div,ul,ol,img") && !n.textContent.replace(/ /g, " ").trim()) n.innerHTML = "&nbsp;";
   });
-  tmp.querySelectorAll("ul,ol").forEach(n => n.setAttribute("style", `margin:0;padding-left:24px;font-family:${FORMAT.font},Helvetica,sans-serif;font-size:${FORMAT.size}`));
   return `<div style="font-family:${FORMAT.font},Helvetica,sans-serif;font-size:${FORMAT.size}">${tmp.innerHTML}</div>`;
 }
 let lastGenerated = "";
@@ -6894,6 +6900,7 @@ window.tutuSite.appReady = true;
 (() => {
   "use strict";
   const T = window.tutuSite, S = T.sync, G = T.gh, ui = window.tutuV2, el = ui.el;
+  const conectado = () => Boolean(G.conectado ? G.conectado() : G.token);
   const num = (v, d) => Number.isFinite(window[v]) ? window[v] : d;   // TUTU_SYNC_MS / TUTU_PULL_MS: só para testes
   const DEBOUNCE = () => num("TUTU_SYNC_MS", 5000), PULL = () => num("TUTU_PULL_MS", 300000);
   const TOMB_MS = 180 * 864e5, TENTATIVAS = 5;
@@ -7005,7 +7012,7 @@ window.tutuSite.appReady = true;
   }
 
   async function ciclo(pull) {
-    if (!G.token) { setEstado("semchave"); return; }
+    if (!conectado()) { setEstado("semchave"); return; }
     if (!carregou) {
       for (const c of (await S.kvGet("_sync/fila")) || []) dirty.add(c);
       inicial = !!(await S.kvGet("_sync/inicial")); carregou = true;
@@ -7114,7 +7121,7 @@ window.tutuSite.appReady = true;
     if (mudou || slugsAtual !== slugsNovo || hashDif || (!window.BANK_GH?.tc && g.tc)) await aplicarBancos();
   }
   function atualizarBancosSePreciso(minIntervalMs = 30000) {
-    if (!G.token || navigator.onLine === false) return Promise.resolve(false);
+    if (!conectado() || navigator.onLine === false) return Promise.resolve(false);
     if (Date.now() - ultimoBancoRefresh < minIntervalMs) return Promise.resolve(false);
     return atualizarBancos().then(() => true).catch(() => false);
   }
@@ -7122,7 +7129,7 @@ window.tutuSite.appReady = true;
   /* ---------- Notion: dispara o workflow e acompanha o repositório até os bancos mudarem ---------- */
   let notionRodando = false;
   async function notionAgora() {
-    if (!G.token) { say("Cole primeiro a chave do GitHub.", true); return; }
+    if (!conectado()) { say("Entre com o Google ou cole a chave do GitHub.", true); return; }
     if (notionRodando) return;
     notionRodando = true; say("Pedindo ao GitHub para atualizar do Notion…");
     try {
@@ -7147,7 +7154,10 @@ window.tutuSite.appReady = true;
   const say = (t, err) => { msg.textContent = t; msg.style.color = err ? "var(--crit)" : ""; };
   async function info() {
     const idx = (await S.kvGet("_gh/indice").catch(() => null)) || {};
-    infoEl.textContent = (G.token ? "Chave guardada neste computador e na extensão. " : "Sem chave: os dados ficam só neste computador. ") +
+    const st = T.authStatus?.();
+    const modo = st?.logado ? ("Conectado com Google (" + (st.sessao?.email || "") + (st.sessao?.shared ? ", PC compartilhado" : "") + "). ")
+      : (G.token ? "Chave guardada neste computador e na extensão. " : "Sem acesso: os dados ficam só neste computador. ");
+    infoEl.textContent = modo +
       (ultima ? "Última sincronização: " + hora(ultima) + ". " : "") + (idx.quando ? "Bancos conferidos em " + hora(idx.quando) + "." : "");
   }
   if (host) {
@@ -7190,11 +7200,12 @@ window.tutuSite.appReady = true;
   ui.actions.notion = { label: "Atualizar do Notion agora", run: notionAgora };
   ui.actions.sincronizar = { label: "Sincronizar agora", run: () => agenda(0, true) };
   const antigo = $("ntUpd").onclick;
-  $("ntUpd").onclick = ev => G.token ? notionAgora() : antigo?.call($("ntUpd"), ev);
+  $("ntUpd").onclick = ev => conectado() ? notionAgora() : antigo?.call($("ntUpd"), ev);
   $("bkFile").closest("label")?.setAttribute("title", "Reserva: a sincronização automática dispensa o backup.");
 
   /* ---------- gatilhos ---------- */
   T.onChave(() => { info(); agenda(0, true); });
+  document.addEventListener("tutu-auth-mudou", () => { info(); if (conectado()) agenda(0, true); else setEstado("semchave"); });
   const puxar = () => { if (Date.now() - ultimoPull > 20000) agenda(0, true); };
   window.addEventListener("focus", puxar);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") puxar(); });
@@ -7202,7 +7213,7 @@ window.tutuSite.appReady = true;
   window.addEventListener("offline", () => setEstado("offline"));
   setInterval(() => agenda(0, true), PULL());
   window.tutuSync = { agora: () => { agenda(0, true); }, estado: () => estado, notionAgora, aplicarBancos, atualizarBancosSePreciso };
-  S.kvGet("_sync/ultima").then(v => { ultima = v || ""; }).catch(() => {}).finally(() => { if (!G.token) setEstado("semchave"); agenda(0, true); });
+  S.kvGet("_sync/ultima").then(v => { ultima = v || ""; }).catch(() => {}).finally(() => { if (!conectado()) setEstado("semchave"); agenda(0, true); });
 })();
 
 /* Conclusão sugerida enquanto o médico escreve os Achados (sem IA, sem rede).
@@ -8925,8 +8936,8 @@ window.tutuSite.appReady = true;
     }
   }
   function semana(iso) {
-    const d = new Date(iso); d.setUTCHours(0, 0, 0, 0); d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7);
-    return d.toISOString().slice(0, 10);
+    const d = new Date(iso); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
   function exemplos(ids, porId) {
     const box = el("span", { class: "corretor-exs" });
@@ -8959,7 +8970,7 @@ window.tutuSite.appReady = true;
     }
     tabela(panorama, "Conclusão × Achados", ["Seção", "Palavras apagadas", "Adicionadas"], [...sections].map(([k, n]) => [k, ...n]));
     tabela(panorama, "Por chefe e exame", ["Chefe", "Exame", "Pares"], [...grupos].map(([k, n]) => [...JSON.parse(k), n]));
-    tabela(panorama, "Evolução semanal (início segunda, UTC)", ["Semana", "Pares"], [...semanas].sort().map(([k, n]) => [k, n]));
+    tabela(panorama, "Evolução semanal (início segunda)", ["Semana", "Pares"], [...semanas].sort().map(([k, n]) => [k, n]));
   }
   function render() {
     const filtrados = recorte();
@@ -9157,7 +9168,7 @@ window.tutuSite.appReady = true;
         });
         if (r?.ok && r.id) { idsCriadosAqui.add(r.id); return r.id; }
       }
-      if (G.token) {
+      if (G.conectado ? G.conectado() : G.token) {
         const id = crypto.randomUUID(), agora = new Date().toISOString();
         await G.putJson("fila-usg/" + id + ".json", {
           exame: ex.id,
@@ -10195,11 +10206,11 @@ window.tutuSite.appReady = true;
     }
     return best;
   }
-  function maskList(text, exams) {
+  function maskList(text, exams, exato) {
     const raw = String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/^[\s"]*(mascaras?|exames?|modelos?)\s+/, "");
     const parts = raw.split(/\s*[,;]\s*|\s+(?:e|mais)\s+(?:(?:a|o|de)\s+)?(?:(?:mascaras?|exames?|modelos?)\s+)?(?:(?:de|do)\s+)?/).map(norm).filter(Boolean);
     const par = PAR_RE.test(norm(raw));
-    const find1 = s => (exams || []).find(e => (e.voz || []).some(v => norm(v) === s) || norm(e.nome || "") === s || e.id === s) || findMask(s, exams);
+    const find1 = s => (exams || []).find(e => (e.voz || []).some(v => norm(v) === s) || norm(e.nome || "") === s || e.id === s) || (exato ? null : findMask(s, exams));
     const found = [];
     const add = ex => { if (ex && !found.includes(ex)) found.push(ex); };
     const segment = (toks, pp) => {
@@ -10266,8 +10277,8 @@ window.tutuSite.appReady = true;
     if (/^(corrigir|corrige|corrija)( |$)/.test(n)) { setStatus("Correção falada é da extensão. Selecione a palavra e use o ícone de corrigir."); return true; }
     const m = n.match(/^(?:mascaras?|exames?|modelos?) (.+)$/);
     if (!m) return false;
-    const found = maskList(text, cfg.exams || []);
-    if (!found.length) { setStatus("Máscara não encontrada. Confira o nome no painel."); return true; }
+    const found = maskList(text, cfg.exams || [], true);   // só nome/voz exato (sem fuzzy)
+    if (!found.length) return false;   // não é nome exato de máscara: dita normalmente
     clearInterim(); found.forEach((ex, i) => emit("laudos-voz", { acao: "exame", id: ex.id, add: i > 0 }));
     return true;
   }
@@ -14259,14 +14270,14 @@ FORMATO DA RESPOSTA: ${d.parecer ? "uma única linha, só a frase." : "duas part
       list.append(group);
     }
   }
-  search.oninput = () => { if (G()?.token && cache) render(); };
+  search.oninput = () => { if ((G()?.conectado ? G().conectado() : G()?.token) && cache) render(); };
   // A troca de chave invalida inclusive respostas que ainda estiverem em trânsito.
   window.tutuSite?.onChave?.(() => { cache = pending = null; generation++; list.replaceChildren(); });
   ui.openMascarasLeoRad = async () => {
     if (!dialog.open) dialog.showModal();
     search.focus();
     const g = G();
-    if (!g?.token) { list.replaceChildren(); status.textContent = "Configure sua chave nas configurações para acessar as máscaras LeoRad."; return; }
+    if (!(g?.conectado ? g.conectado() : g?.token)) { list.replaceChildren(); status.textContent = "Entre com o Google ou configure sua chave nas configurações para acessar as máscaras LeoRad."; return; }
     if (cache) { render(); return; }
     status.textContent = "Carregando máscaras…";
     const version = generation, token = g.token;
@@ -18559,6 +18570,176 @@ FORMATO DA RESPOSTA: ${d.parecer ? "uma única linha, só a frase." : "duas part
   ui.padroes = { listar, atualizar, abrir, fechar, inserirItem, cleanText: P.cleanText, favoritos: () => favsDoExame() };
   if (ui.actions) ui.actions.padroes = { label: "Textos padrão da máscara", run: abrir };
   atualizar();
+})();
+
+/* Login com Google (Google Identity Services + Cloudflare Worker proxy): substitui a necessidade de colar tokens do GitHub em PCs novos. */
+(() => {
+  "use strict";
+  if (typeof document === "undefined") return;
+  const ui = window.tutuV2, T = window.tutuSite;
+  if (!ui || !T?.authStatus) return;
+  const el = ui.el, button = ui.button;
+
+  let gsiProm = null;
+  function carregarGsi() {
+    if (window.google?.accounts?.id) return Promise.resolve(window.google);
+    if (gsiProm) return gsiProm;
+    gsiProm = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://accounts.google.com/gsi/client";
+      s.async = true;
+      s.defer = true;
+      s.onload = () => window.google?.accounts?.id ? resolve(window.google) : reject(new Error("Google Sign-In indisponível."));
+      s.onerror = () => { gsiProm = null; reject(new Error("Sem rede para carregar o login do Google.")); };
+      document.head.append(s);
+    });
+    return gsiProm;
+  }
+
+  /* ---------- botão discreto na barra superior ---------- */
+  const topBtn = el("button", {
+    id: "authTopBtn",
+    type: "button",
+    class: "b s",
+    style: "margin-right:6px;padding:3px 9px;font-size:.8rem"
+  });
+  const syncInd = document.getElementById("syncState");
+  if (syncInd) syncInd.before(topBtn);
+
+  function atualizarTopBtn() {
+    const st = T.authStatus();
+    const conectado = T.gh?.conectado ? T.gh.conectado() : Boolean(T.gh?.token);
+    if (st.logado) {
+      topBtn.hidden = false;
+      topBtn.textContent = "Sair";
+      topBtn.title = `Conectado como ${st.sessao?.email || "Google"}${st.sessao?.shared ? " (PC compartilhado)" : ""} — clique para sair`;
+      topBtn.onclick = () => { T.sairGoogle(); atualizarTopBtn(); renderAuthBox(); };
+      return;
+    }
+    if (conectado) {
+      topBtn.hidden = true;
+      return;
+    }
+    topBtn.hidden = false;
+    topBtn.textContent = "Entrar com Google";
+    topBtn.title = "Conectar sua conta Google para sincronizar dados e IA";
+    topBtn.onclick = () => {
+      if (typeof ui.openSettings === "function") ui.openSettings("dados");
+      else document.getElementById("syncSec")?.scrollIntoView({ behavior: "smooth" });
+      setTimeout(() => preparou && preparou(), 100);
+    };
+  }
+
+  /* ---------- bloco em Configurações › Dados / Sincronização ---------- */
+  const syncSec = document.getElementById("syncSec");
+  let preparou = null;
+  let box = null;
+
+  function renderAuthBox() {
+    if (!box) return;
+    box.replaceChildren();
+    const st = T.authStatus();
+    if (st.logado) {
+      const info = el("p", { class: "meta", style: "margin:4px 0 8px" },
+        `Conectado como ${st.sessao?.email || "conta Google"}${st.sessao?.shared ? " · PC compartilhado (sai ao fechar a aba)" : ""}.`);
+      const sair = button("Sair da conta Google", () => {
+        T.sairGoogle();
+        atualizarTopBtn();
+        renderAuthBox();
+      }, { id: "authGoogleSair" });
+      box.append(el("h3", { style: "margin:0 0 6px;font-size:1rem" }, "Conta Google"), info, sair);
+      return;
+    }
+
+    const urlInput = el("input", {
+      id: "authWorkerUrl",
+      type: "url",
+      class: "field",
+      autocomplete: "off",
+      spellcheck: "false",
+      placeholder: "https://laudos-ia.seu-subdominio.workers.dev",
+      value: st.workerUrl || ""
+    });
+    const sharedChk = el("input", { id: "authShared", type: "checkbox" });
+    const sharedLbl = el("label", { style: "display:flex;align-items:center;gap:6px;margin:8px 0;font-size:.9rem;cursor:pointer" },
+      sharedChk, el("span", {}, "PC compartilhado (sair ao fechar a aba)"));
+    const msg = el("p", { id: "authGoogleMsg", class: "voz-msg", role: "status", "aria-live": "polite" });
+    const gsiSlot = el("div", { id: "authGoogleBtnSlot", style: "margin-top:8px;min-height:40px" });
+    const dizer = (t, err = false) => { msg.textContent = t; msg.style.color = err ? "var(--crit)" : ""; };
+
+    const ativar = async () => {
+      const url = T.salvarWorkerUrl(urlInput.value);
+      if (!url) { dizer("Informe a URL do seu Worker (*.workers.dev).", true); return; }
+      dizer("Preparando login com Google…");
+      try {
+        const cfgResp = await fetch(url + "/auth/config", { cache: "no-store" });
+        const cfg = await cfgResp.json().catch(() => ({}));
+        if (!cfgResp.ok || !cfg?.googleEnabled || !cfg?.googleClientId) {
+          dizer("Este Worker ainda não tem GOOGLE_CLIENT_ID / ALLOWED_EMAIL configurados.", true);
+          return;
+        }
+        const g = await carregarGsi();
+        g.accounts.id.initialize({
+          client_id: cfg.googleClientId,
+          callback: async (resp) => {
+            if (!resp?.credential) { dizer("Login cancelado.", true); return; }
+            dizer("Validando conta Google…");
+            try {
+              await T.entrarComGoogleToken(url, resp.credential, sharedChk.checked);
+              dizer("Conectado! Sincronizando…");
+              atualizarTopBtn();
+              renderAuthBox();
+              window.tutuSync?.agora?.();
+            } catch (err) {
+              dizer(err?.message || "Acesso recusado.", true);
+            }
+          }
+        });
+        gsiSlot.replaceChildren();
+        g.accounts.id.renderButton(gsiSlot, { theme: "outline", size: "large", text: "signin_with", locale: "pt-BR" });
+        dizer("");
+      } catch (err) {
+        dizer(err?.message || "Não foi possível conectar ao Worker.", true);
+      }
+    };
+    preparou = ativar;
+
+    const prepBtn = button("Conectar com Google", ativar, { id: "authGooglePrep" });
+    box.append(
+      el("h3", { style: "margin:0 0 6px;font-size:1rem" }, "Entrar com Google (sem token do GitHub)"),
+      el("p", { class: "meta" }, "Entre com sua conta Google em qualquer PC sem precisar digitar tokens."),
+      el("label", { style: "display:block;margin:6px 0" }, el("span", { style: "display:block;font-size:.85rem" }, "URL do Worker"), urlInput),
+      sharedLbl,
+      prepBtn,
+      gsiSlot,
+      msg
+    );
+    if (st.workerUrl && navigator.onLine !== false) setTimeout(() => { if (!T.authStatus().logado) ativar(); }, 300);
+  }
+
+  if (syncSec) {
+    box = el("div", { id: "authGoogleBox", style: "margin:8px 0 14px;padding:10px 12px;border:1px solid var(--borda, rgba(128,128,128,.25));border-radius:10px" });
+    const h2 = syncSec.querySelector("h2");
+    if (h2) h2.after(box); else syncSec.prepend(box);
+
+    // Recolhe a chave manual do GitHub em um <details> discreto para manter compatibilidade sem poluir.
+    const manualIds = ["syncToken", "syncSalvar", "syncLink"];
+    const firstManual = syncSec.querySelector("p.meta");
+    const campoManual = document.getElementById("syncToken");
+    const btnSalvar = document.getElementById("syncSalvar");
+    if (campoManual && btnSalvar && firstManual) {
+      const det = el("details", { id: "syncManualDetails", style: "margin:8px 0" });
+      const sum = el("summary", { style: "cursor:pointer;font-size:.9rem" }, "Usar chave manual do GitHub (opcional)");
+      det.append(sum, firstManual, campoManual, btnSalvar);
+      box.after(det);
+      void manualIds;
+    }
+    renderAuthBox();
+  }
+
+  document.addEventListener("tutu-auth-mudou", () => { atualizarTopBtn(); renderAuthBox(); });
+  T.onChave?.(() => { atualizarTopBtn(); renderAuthBox(); });
+  atualizarTopBtn();
 })();
 
 /* Detecção automática do exame aberto no Vue PACS Windows (via ponte 127.0.0.1:47831/events).
